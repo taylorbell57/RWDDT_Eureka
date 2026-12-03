@@ -1,5 +1,8 @@
 {
   "@jupyterlab/docmanager-extension:plugin": {
     "autosaveInterval": 60000
+  },
+  "@datalayer/jupyter-server-nbmodel:notebook-cell-executor": {
+    "outputRecovery": true
   }
 }

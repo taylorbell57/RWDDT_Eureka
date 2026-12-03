@@ -255,7 +255,23 @@ If the URL/token doesn’t appear immediately, wait ~5–15 seconds and run `./r
 
 ### Remote host port-forwarding
 
-If Docker is running on a remote host, you’ll need SSH port forwarding:
+If Docker is running on a remote host, you’ll need SSH port forwarding. The recommended way of connecting to the server is the
+auto-reconnecting helper [`scripts/rwddt-tunnel`](scripts/rwddt-tunnel), which you run **on your laptop**:
+
+```bash
+# On the server, in your run directory: prints the exact commands for your run
+./rwddt-run url
+
+# On your laptop (one-time download, then start the tunnel)
+scp <user>@<remote-host>:<path-to-RWDDT_Eureka>/scripts/rwddt-tunnel . && chmod +x rwddt-tunnel
+./rwddt-tunnel <user>@<remote-host> <hostport>
+```
+
+`rwddt-tunnel` keeps the forward alive across Wi-Fi drops and sleep/wake, notices a dead link within ~45 seconds,
+and detects a stale tunnel that is still holding the local port (a common reason why a “reconnected” tunnel
+silently forwards nothing). Press Ctrl-C to stop it.
+
+You can also forward the port manually:
 
 ```bash
 ssh -L <hostport>:localhost:<hostport> <user>@<remote-host>
@@ -263,11 +279,110 @@ ssh -L <hostport>:localhost:<hostport> <user>@<remote-host>
 
 Keep that terminal open while you use JupyterLab; type `exit` to close the tunnel when finished.
 
-You can also print a helper snippet with:
+---
+
+## Disconnections, reconnecting, and long runs
+
+Notebooks keep running on the server when your SSH tunnel drops (Wi-Fi blip, closing the laptop, going home).
+Whether you can see the output produced while you were away depends on **how** you reconnect.
+
+### Why output can go missing
+
+- While no browser is attached, the Jupyter server buffers the kernel's output and replays it when the
+  **same browser tab** reconnects to the kernel.
+- JupyterLab only retries that kernel connection for about 1–2 minutes after a drop. After that it shows the
+  kernel as disconnected and stops trying on its own.
+- **Reloading the page (or reopening the notebook in a new tab) starts a new session, and the buffered output
+  is thrown away.** The notebook then shows only what was last saved, and cells that are still running can no
+  longer report back to that page.
+
+### What to do after a dropped connection
+
+1. Re-establish the tunnel (`rwddt-tunnel` does this automatically).
+2. In the **existing** JupyterLab tab, choose **Kernel → Reconnect to Kernel**. Output produced while you were
+   away is replayed into the cells, and running cells continue updating.
+3. **Do not reload the page while cells are running.** If you must reload, expect output produced while you were
+   disconnected (and until the cell finishes) to be missing from the notebook; results written to disk by
+   Eureka! are unaffected.
+4. Check what is running without a browser:
+
+   ```bash
+   ./rwddt-run status
+   ```
+
+   `KERNEL busy` means a cell is still executing; `BROWSERS 0` means no tab is attached and output is being
+   buffered.
+
+Also recommended:
+
+- Keep the JupyterLab tab open. Exclude `localhost` from browser tab discarding (Chrome: *Settings → Performance
+  → General → Always keep these sites active*), since a discarded tab reloads when you return to it.
+- Don't run `./rwddt-run up` or `./rwddt-run update` while a notebook is executing: if the image or configuration
+  changed, the container is recreated and running kernels are stopped.
+
+For runs that must survive a page reload, or that you'd rather not babysit, use one of the two options below.
+
+### Option 1: server-side execution (pilot)
+
+Configure the run directory with `--server-exec` (works with structured, checkpoint, and simple modes):
 
 ```bash
-./rwddt-run url
+./configure_docker_compose.sh --server-exec <rootdir> <planet> <visit_num> <analyst> [<crds_dir>] [split|single]
 ```
+
+This enables [`jupyter-server-nbmodel`](https://github.com/datalayer/jupyter-server-nbmodel) together with
+[`jupyter-collaboration`](https://github.com/jupyterlab/jupyter-collaboration). Cells are executed by the server
+and outputs are written into a server-side copy of the notebook, so they survive page reloads, closed laptops,
+and dropped tunnels — just reopen the notebook.
+
+Things to know:
+
+- It is a **pilot** (upstream is at version 0.2.x). If outputs stop appearing live, recreate the container when no
+  notebook is running (`./rwddt-run down && ./rwddt-run up`) to clear the collaborative history.
+- ipywidgets and `%matplotlib notebook`/`%matplotlib widget` are **not** supported in this mode; use
+  `%matplotlib inline`.
+- The server saves notebooks itself (real-time collaboration), so you will no longer see “file changed on disk”
+  prompts.
+- To switch an existing run directory's server-side execution setting on or off, re-run the same configure command with or without
+  `--server-exec` plus `--force`, then `./rwddt-run up` (this recreates the container, so do it when nothing is
+  running). `./rwddt-run info` shows the current setting.
+
+### Option 2: headless execution
+
+Develop and check a notebook interactively, then run the whole thing in the background, with no browser
+involved:
+
+```bash
+./rwddt-run execute DeepDive_Template.ipynb   # path relative to /home/rwddt/notebooks
+./rwddt-run runlog                            # follow the newest run's log (Ctrl-C stops watching only)
+./rwddt-run runs                              # list runs and their status
+./rwddt-run stoprun                           # interrupt the newest running run
+```
+
+Each run executes the **whole notebook** top to bottom with [papermill](https://papermill.readthedocs.io/) in a
+detached tmux session, so it is unaffected by disconnects. Results go to the bind-mounted notebooks folder:
+
+```text
+/home/rwddt/notebooks/headless_runs/<notebook>_<YYYYmmdd_HHMMSS>/
+├── <notebook>_input.ipynb      exact copy of what was executed
+├── <notebook>_executed.ipynb   output notebook (saved after every cell and every 30 s inside long cells)
+├── <notebook>.log              progress log, including cell output
+├── STATUS                      RUNNING | SUCCEEDED | FAILED (exit N) | STOPPED
+└── run_info                    when/what/how it was run
+```
+
+Open `<notebook>_executed.ipynb` in JupyterLab at any time to view progress and plots; use
+**File → Reload Notebook from Disk** to refresh it while the run is in progress. Treat it as read-only until the
+run finishes.
+
+Notes:
+
+- Save your notebook before starting a run; the file on disk is what gets executed.
+- The run uses the `python3` kernel and `/home/rwddt/notebooks` as its working directory, like interactive work.
+- Figures are captured with `%matplotlib inline` (the default). `%matplotlib notebook`/`widget` output and
+  ipywidgets are not rendered.
+- If a run shows `INTERRUPTED`, the container was restarted while it was running; start it again.
+- A headless run competes for CPU with any notebook you are running interactively in the same container.
 
 ---
 
@@ -275,10 +390,17 @@ You can also print a helper snippet with:
 
 ```bash
 ./rwddt-run info     # show what this run directory is configured for
+./rwddt-run status   # container status, notebook kernels (busy/idle), and headless runs
 ./rwddt-run exec bash
 ./rwddt-run ps
 ./rwddt-run down
 ./rwddt-run update   # stop, pull newest image, relaunch, and verify the image ID
+
+# Headless execution (see "Disconnections, reconnecting, and long runs")
+./rwddt-run execute <notebook.ipynb>
+./rwddt-run runs
+./rwddt-run runlog [run]
+./rwddt-run stoprun [run]
 ```
 
 `update` does not pass `--volumes` to Docker Compose, so bind-mounted host data (including files under `/astro/...`) is preserved. For Docker Hub runs, it records the pulled image's immutable ID and confirms that the relaunched container uses that exact image. For `--build-local` runs, it rebuilds, relaunches, and reports the resulting local image ID.
@@ -328,6 +450,8 @@ Set these in your shell before running `./rwddt-run up`:
 ## Troubleshooting
 
 - **No URL printed yet:** wait a few seconds and re-run `./rwddt-run logs`.
+- **Reconnected but notebook output stopped updating:** use **Kernel → Reconnect to Kernel** in the existing tab (don't reload); see “Disconnections, reconnecting, and long runs”.
+- **New SSH tunnel connects but the browser can't reach JupyterLab:** an old tunnel is probably still holding the local port. `rwddt-tunnel` detects this; manually, find it with `lsof -nP -iTCP:<hostport> -sTCP:LISTEN` on your laptop and `kill` it.
 - **Permission denied writing files:** ensure your `<analyst>` directory is writable by your host user (and group, if applicable).
 - **Two datasets at once:** each dataset gets its own run directory under `runs/`; start each from its own run directory.
 - **An existing run still does not check for updates:** regenerate its wrapper once with the same configuration command plus `--force`. Newly generated wrappers check automatically.

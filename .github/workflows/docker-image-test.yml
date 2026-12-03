@@ -30,6 +30,12 @@ jobs:
           docker run --rm --entrypoint "" rwddt_eureka:test \
             python -c 'import eureka, sys; print(getattr(eureka, "__version__", "unknown"))'
 
+      - name: Smoke test - headless/status helpers are installed
+        run: |
+          set -euxo pipefail
+          docker run --rm --entrypoint "" rwddt_eureka:test bash -c \
+            'papermill --version && rwddt-headless --help && rwddt-status --help'
+
       - name: Smoke test - image metadata is present
         run: |
           set -euxo pipefail
@@ -67,6 +73,13 @@ jobs:
           # Confirm the entrypoint printed the access URL line
           timeout 120s ./rwddt-run logs | grep -m 1 -E 'Access URL: http://localhost:[0-9]+/\?token=' >/dev/null
 
+          # New wrapper commands work non-interactively
+          ./rwddt-run status | tee /tmp/rwddt_status.txt
+          grep -q 'Jupyter server: running' /tmp/rwddt_status.txt
+          ./rwddt-run runs
+          ./rwddt-run url | grep 'rwddt-tunnel' >/dev/null
+          ./rwddt-run info | grep 'Server exec:  disabled' >/dev/null
+
           # Stop the stack cleanly (trap also covers failures)
           ./rwddt-run down
 
@@ -97,6 +110,71 @@ jobs:
 
           # Check that the tmux session exists (entrypoint runs Jupyter inside tmux)
           docker exec "${NAME}" tmux has-session -t jlab
+
+          # Default mode: server-side execution is off in both server and frontend
+          docker exec -i "${NAME}" python - 0 < .github/scripts/check_server_exec.py
+
+          # Headless execution: a run completes and captures output + figures
+          docker exec -i "${NAME}" python - <<'PY'
+          import nbformat
+          nb = nbformat.v4.new_notebook()
+          nb.cells = [
+              nbformat.v4.new_code_cell("print('hello-from-headless')"),
+              nbformat.v4.new_code_cell(
+                  "import matplotlib.pyplot as plt\nplt.plot([1, 2, 3])\nplt.show()"
+              ),
+          ]
+          nbformat.write(nb, "/home/rwddt/notebooks/ci_headless.ipynb")
+          nb.cells = [nbformat.v4.new_code_cell("import time\ntime.sleep(600)")]
+          nbformat.write(nb, "/home/rwddt/notebooks/ci_sleep.ipynb")
+          PY
+          docker exec "${NAME}" rwddt-headless start ci_headless.ipynb
+          RUN_DIR="$(docker exec "${NAME}" bash -c 'ls -d /home/rwddt/notebooks/headless_runs/ci_headless_*')"
+          for _ in $(seq 1 60); do
+            STATUS="$(docker exec "${NAME}" cat "${RUN_DIR}/STATUS")"
+            [ "${STATUS}" != "RUNNING" ] && break
+            sleep 5
+          done
+          docker exec "${NAME}" rwddt-headless list
+          docker exec "${NAME}" rwddt-headless log
+          test "${STATUS}" = "SUCCEEDED"
+          docker exec -i "${NAME}" python - "${RUN_DIR}/ci_headless_executed.ipynb" <<'PY'
+          import sys
+          import nbformat
+          nb = nbformat.read(sys.argv[1], as_version=4)
+          outputs = [o for cell in nb.cells for o in cell.get("outputs", [])]
+          assert any("hello-from-headless" in o.get("text", "") for o in outputs), outputs
+          assert any("image/png" in o.get("data", {}) for o in outputs), "no figure captured"
+          PY
+          docker exec "${NAME}" grep -q 'hello-from-headless' "${RUN_DIR}/ci_headless.log"
+
+          # Headless execution: a running run can be stopped
+          docker exec "${NAME}" rwddt-headless start ci_sleep.ipynb
+          sleep 20
+          docker exec "${NAME}" rwddt-headless list | grep -E 'ci_sleep_.*RUNNING'
+          docker exec "${NAME}" rwddt-headless stop
+          docker exec "${NAME}" rwddt-headless list | grep -E 'ci_sleep_.*STOPPED'
+
+          # Status helper reports the server and headless runs
+          docker exec "${NAME}" rwddt-status | grep 'Jupyter server: running' >/dev/null
+
+      - name: Server-side execution test - RWDDT_SERVER_EXEC=1 enables both halves
+        run: |
+          set -euxo pipefail
+          NAME="rwddt_server_exec_test"
+
+          trap 'set +e; docker logs "${NAME}" 2>&1 | tail -n 50; docker rm -f "${NAME}" >/dev/null 2>&1 || true' EXIT
+
+          docker run -d --name "${NAME}" \
+            --user 1000:1000 \
+            -e SIMPLE_MODE=1 \
+            -e CRDS_MODE=remote \
+            -e RWDDT_SERVER_EXEC=1 \
+            rwddt_eureka:test
+
+          sleep 30
+          timeout 120s docker logs "${NAME}" | grep -m 1 -E 'Access URL: http://localhost:[0-9]+/\?token=' >/dev/null
+          docker exec -i "${NAME}" python - 1 < .github/scripts/check_server_exec.py
 
       - name: Extract EUREKA_REF from Dockerfile ARG
         id: eureka_ref

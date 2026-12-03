@@ -1,0 +1,294 @@
+#!/usr/bin/env bash
+# Headless notebook execution for the RW-DDT container.
+#
+# Runs a whole notebook with papermill inside a detached tmux session so it
+# keeps going no matter what happens to the analyst's browser or SSH tunnel.
+# Each run gets its own directory on the bind-mounted notebooks folder:
+#
+#   <RWDDT_HEADLESS_DIR>/<stem>_<YYYYmmdd_HHMMSS>/
+#     <stem>_input.ipynb     exact copy of the notebook that was executed
+#     <stem>_executed.ipynb  output notebook, saved after every cell and
+#                            periodically inside long-running cells
+#     <stem>.log             papermill log including streamed cell output
+#     STATUS                 RUNNING | SUCCEEDED | FAILED (exit N) | STOPPED
+#     run_info               key=value metadata about the run
+set -Eeuo pipefail
+
+NOTEBOOKS_DIR="${RWDDT_NOTEBOOKS_DIR:-/home/rwddt/notebooks}"
+RUN_ROOT="${RWDDT_HEADLESS_DIR:-${NOTEBOOKS_DIR}/headless_runs}"
+KERNEL="${RWDDT_HEADLESS_KERNEL:-python3}"
+AUTOSAVE_SECONDS="${RWDDT_HEADLESS_AUTOSAVE:-30}"
+SESSION_PREFIX="exec_"
+
+usage() {
+  cat <<'USAGE'
+Usage: rwddt-headless <command> [args]
+
+Commands:
+  start <notebook.ipynb>   Execute a whole notebook in the background. The path
+                           may be absolute, relative to /home/rwddt/notebooks,
+                           or relative to /home/rwddt.
+  list                     List headless runs and their status.
+  log [run] [--follow]     Show the log of a run (default: newest run).
+  stop [run]               Interrupt a running run (default: newest running).
+
+Environment:
+  RWDDT_HEADLESS_DIR       Where run directories are created
+                           (default: /home/rwddt/notebooks/headless_runs)
+  RWDDT_HEADLESS_KERNEL    Kernel used for execution (default: python3)
+  RWDDT_HEADLESS_AUTOSAVE  Seconds between saves inside long cells (default: 30)
+USAGE
+}
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+now_iso() { date '+%Y-%m-%dT%H:%M:%S%z'; }
+
+# Run directories end in _YYYYmmdd_HHMMSS (optionally followed by _N when two
+# runs of the same notebook start in the same second).
+run_sort_key() {
+  local name="$1"
+  if [[ "$name" =~ _([0-9]{8}_[0-9]{6})(_[0-9]+)?$ ]]; then
+    printf '%s%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+  else
+    printf '0\n'
+  fi
+}
+
+# Prints run directory names, oldest first.
+list_run_names() {
+  [[ -d "$RUN_ROOT" ]] || return 0
+  local d name
+  for d in "$RUN_ROOT"/*/; do
+    [[ -f "${d}run_info" ]] || continue
+    name="$(basename "$d")"
+    printf '%s %s\n' "$(run_sort_key "$name")" "$name"
+  done | sort | awk '{print $2}'
+}
+
+run_info_get() {
+  local run_dir="$1" key="$2"
+  sed -n "s/^${key}=//p" "${run_dir}/run_info" | tail -n 1
+}
+
+# Effective status: a RUNNING run whose tmux session is gone was interrupted
+# (e.g. the container was restarted) and will never finish on its own.
+run_status() {
+  local run_dir="$1" status session
+  status="$(head -n 1 "${run_dir}/STATUS" 2>/dev/null || echo UNKNOWN)"
+  if [[ "$status" == "RUNNING" ]]; then
+    session="$(run_info_get "$run_dir" tmux_session)"
+    if [[ -z "$session" ]] || ! tmux has-session -t "=${session}" 2>/dev/null; then
+      status="INTERRUPTED"
+    fi
+  fi
+  printf '%s\n' "$status"
+}
+
+resolve_run() {
+  local wanted="${1:-}" name
+  if [[ -n "$wanted" ]]; then
+    wanted="${wanted%/}"
+    wanted="$(basename "$wanted")"
+    [[ -f "${RUN_ROOT}/${wanted}/run_info" ]] || die "No headless run named '${wanted}' in ${RUN_ROOT}"
+    printf '%s\n' "${RUN_ROOT}/${wanted}"
+    return
+  fi
+  name="$(list_run_names | tail -n 1)"
+  [[ -n "$name" ]] || die "No headless runs found in ${RUN_ROOT}"
+  printf '%s\n' "${RUN_ROOT}/${name}"
+}
+
+resolve_notebook() {
+  local nb="$1" candidate
+  if [[ "$nb" == /* ]]; then
+    candidate="$nb"
+  elif [[ -f "${NOTEBOOKS_DIR}/${nb}" ]]; then
+    candidate="${NOTEBOOKS_DIR}/${nb}"
+  elif [[ -f "/home/rwddt/${nb}" ]]; then
+    candidate="/home/rwddt/${nb}"
+  else
+    candidate="$(pwd)/${nb}"
+  fi
+  [[ -f "$candidate" ]] || die "Notebook not found: ${nb} (looked in ${NOTEBOOKS_DIR}, /home/rwddt, and $(pwd))"
+  [[ "$candidate" == *.ipynb ]] || die "Not a notebook (expected .ipynb): ${candidate}"
+  printf '%s\n' "$candidate"
+}
+
+cmd_start() {
+  [[ $# -eq 1 ]] || { usage >&2; exit 2; }
+  command -v papermill >/dev/null 2>&1 || die "papermill is not installed in this image."
+
+  local notebook stem ts run_name run_dir session n
+  notebook="$(resolve_notebook "$1")"
+  stem="$(basename "$notebook" .ipynb)"
+  stem="$(printf '%s' "$stem" | tr -c 'A-Za-z0-9_-' '_')"
+  ts="$(date '+%Y%m%d_%H%M%S')"
+
+  mkdir -p "$RUN_ROOT"
+  run_name="${stem}_${ts}"
+  n=1
+  while ! mkdir "${RUN_ROOT}/${run_name}" 2>/dev/null; do
+    n=$((n + 1))
+    run_name="${stem}_${ts}_${n}"
+    [[ $n -lt 100 ]] || die "Could not create a run directory under ${RUN_ROOT}"
+  done
+  run_dir="${RUN_ROOT}/${run_name}"
+  # tmux session names may not contain '.' or ':'; stem is already sanitized.
+  session="${SESSION_PREFIX}${run_name}"
+
+  cp "$notebook" "${run_dir}/${stem}_input.ipynb"
+  {
+    echo "notebook=${notebook}"
+    echo "input=${run_dir}/${stem}_input.ipynb"
+    echo "output=${run_dir}/${stem}_executed.ipynb"
+    echo "log=${run_dir}/${stem}.log"
+    echo "kernel=${KERNEL}"
+    echo "cwd=${NOTEBOOKS_DIR}"
+    echo "tmux_session=${session}"
+    echo "started=$(now_iso)"
+  } > "${run_dir}/run_info"
+  echo "RUNNING" > "${run_dir}/STATUS"
+
+  # The tmux server was started by the container entrypoint, so the session
+  # inherits the same environment (CRDS settings, LD_PRELOAD, conda) that
+  # interactive Jupyter kernels get.
+  tmux new-session -d -s "$session" \
+    "$(printf '%q ' "$0" _run "$run_dir" "$stem")"
+
+  echo "Started headless run: ${run_name}"
+  echo "  notebook : ${notebook}"
+  echo "  run dir  : ${run_dir}"
+  echo "  output   : ${run_dir}/${stem}_executed.ipynb"
+  echo "  log      : ${run_dir}/${stem}.log"
+  echo "  tmux     : ${session}"
+}
+
+# Executed inside the tmux session created by cmd_start.
+cmd_run() {
+  local run_dir="$1" stem="$2" rc status
+  local input="${run_dir}/${stem}_input.ipynb"
+  local output="${run_dir}/${stem}_executed.ipynb"
+  local log="${run_dir}/${stem}.log"
+
+  cd "$NOTEBOOKS_DIR" 2>/dev/null || cd /home/rwddt
+  {
+    echo "[rwddt-headless] $(now_iso) starting ${input}"
+    echo "[rwddt-headless] kernel=${KERNEL} cwd=$(pwd)"
+  } >> "$log"
+
+  set +e
+  papermill "$input" "$output" \
+    --kernel "$KERNEL" \
+    --cwd "$(pwd)" \
+    --log-output \
+    --log-level INFO \
+    --no-progress-bar \
+    --autosave-cell-every "$AUTOSAVE_SECONDS" \
+    2>&1 | tee -a "$log"
+  rc=${PIPESTATUS[0]}
+  set -e
+
+  if [[ -f "${run_dir}/STOP_REQUESTED" ]]; then
+    status="STOPPED"
+  elif [[ $rc -eq 0 ]]; then
+    status="SUCCEEDED"
+  else
+    status="FAILED (exit ${rc})"
+  fi
+  echo "$status" > "${run_dir}/STATUS"
+  echo "finished=$(now_iso)" >> "${run_dir}/run_info"
+  echo "[rwddt-headless] $(now_iso) ${status}" >> "$log"
+}
+
+cmd_list() {
+  local names name run_dir status started finished notebook
+  names="$(list_run_names)"
+  if [[ -z "$names" ]]; then
+    echo "No headless runs in ${RUN_ROOT}"
+    return 0
+  fi
+  printf '%-48s %-18s %-25s %-25s %s\n' RUN STATUS STARTED FINISHED NOTEBOOK
+  while IFS= read -r name; do
+    run_dir="${RUN_ROOT}/${name}"
+    status="$(run_status "$run_dir")"
+    started="$(run_info_get "$run_dir" started)"
+    finished="$(run_info_get "$run_dir" finished)"
+    notebook="$(run_info_get "$run_dir" notebook)"
+    printf '%-48s %-18s %-25s %-25s %s\n' \
+      "$name" "$status" "${started:--}" "${finished:--}" "${notebook#"${NOTEBOOKS_DIR}/"}"
+  done <<< "$names"
+}
+
+cmd_log() {
+  local follow=0 run="" arg run_dir log
+  for arg in "$@"; do
+    case "$arg" in
+      -f|--follow) follow=1 ;;
+      -*) die "Unknown option: $arg" ;;
+      *) run="$arg" ;;
+    esac
+  done
+  run_dir="$(resolve_run "$run")"
+  log="$(run_info_get "$run_dir" log)"
+  echo "== $(basename "$run_dir"): $(run_status "$run_dir")"
+  echo "== ${log}"
+  [[ -f "$log" ]] || die "Log file not found yet: ${log}"
+  if [[ $follow -eq 1 && "$(run_status "$run_dir")" == "RUNNING" ]]; then
+    echo "== following (Ctrl-C to stop watching; the run keeps going)"
+    exec tail -n 200 -F "$log"
+  fi
+  tail -n 200 "$log"
+}
+
+cmd_stop() {
+  local run="${1:-}" run_dir name session i
+  if [[ -n "$run" ]]; then
+    run_dir="$(resolve_run "$run")"
+  else
+    run_dir=""
+    while IFS= read -r name; do
+      [[ -n "$name" ]] || continue
+      if [[ "$(run_status "${RUN_ROOT}/${name}")" == "RUNNING" ]]; then
+        run_dir="${RUN_ROOT}/${name}"
+      fi
+    done <<< "$(list_run_names)"
+    [[ -n "$run_dir" ]] || die "No running headless runs found."
+  fi
+
+  if [[ "$(run_status "$run_dir")" != "RUNNING" ]]; then
+    die "$(basename "$run_dir") is not running ($(run_status "$run_dir"))."
+  fi
+  session="$(run_info_get "$run_dir" tmux_session)"
+  touch "${run_dir}/STOP_REQUESTED"
+  echo "Interrupting $(basename "$run_dir") ..."
+  # Ctrl-C lets papermill shut the kernel down and save the partial notebook.
+  tmux send-keys -t "=${session}" C-c 2>/dev/null || true
+  for i in $(seq 1 60); do
+    tmux has-session -t "=${session}" 2>/dev/null || break
+    if [[ $i -eq 30 ]]; then
+      tmux send-keys -t "=${session}" C-c 2>/dev/null || true
+    fi
+    sleep 1
+  done
+  if tmux has-session -t "=${session}" 2>/dev/null; then
+    tmux kill-session -t "=${session}" 2>/dev/null || true
+  fi
+  if [[ "$(head -n 1 "${run_dir}/STATUS")" == "RUNNING" ]]; then
+    echo "STOPPED" > "${run_dir}/STATUS"
+    echo "finished=$(now_iso)" >> "${run_dir}/run_info"
+  fi
+  echo "Stopped. Partial output (if any): $(run_info_get "$run_dir" output)"
+}
+
+cmd="${1:-}"
+shift || true
+case "$cmd" in
+  start) cmd_start "$@" ;;
+  _run) cmd_run "$@" ;;
+  list|ls) cmd_list ;;
+  log|logs) cmd_log "$@" ;;
+  stop) cmd_stop "$@" ;;
+  -h|--help|help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

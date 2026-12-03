@@ -44,17 +44,10 @@ RUN cat /tmp/rwddt.bashrc.append >> /home/rwddt/.bashrc && \
 # tmux defaults (optional but recommended)
 COPY etc/tmux/tmux.conf /etc/tmux.conf
 
-# Jupyter Server config (global)
-RUN mkdir -p /etc/jupyter
-COPY etc/jupyter/jupyter_server_config.py /etc/jupyter/jupyter_server_config.py
-
-# JupyterLab defaults (system-wide)
-RUN mkdir -p /opt/conda/share/jupyter/lab/settings
-COPY etc/jupyter/lab/overrides.json /opt/conda/share/jupyter/lab/settings/overrides.json
-
 # Pre-create user dirs and make them writable for any runtime UID/GID
 RUN mkdir -p /home/rwddt/.jupyter/lab/workspaces \
              /home/rwddt/.jupyter/lab/settings \
+             /home/rwddt/.jupyter/labconfig \
              /home/rwddt/.local/share/jupyter \
              /home/rwddt/.config && \
     chmod -R 0777 /home/rwddt/.jupyter /home/rwddt/.local /home/rwddt/.config
@@ -65,13 +58,43 @@ RUN mkdir -p /home/rwddt/.jupyter/lab/workspaces \
 # because clang-built OpenMP extensions that link GCC's libgomp (e.g.,
 # catwoman) fail at import with undefined __kmpc_* symbols. Keep the photutils
 # constraint in sync with Eureka so pip does not rebuild it with GCC below.
+#
+# papermill powers headless notebook execution (rwddt-headless).
+# jupyter-collaboration + jupyter-server-nbmodel provide opt-in server-side
+# execution (RWDDT_SERVER_EXEC=1); they are installed in the same resolve so
+# pip picks versions compatible with Eureka's Jupyter pins.
 RUN mamba install -y -c conda-forge python=3.13 && \
     CC=clang CXX=clang++ python -m pip install --no-cache-dir \
       "photutils<3.1" \
       stsci.stimage && \
     python -m pip install --no-cache-dir \
       "eureka-bang[rwddt]@git+https://github.com/kevin218/Eureka.git@${EUREKA_REF}" \
-      "h5py>=3.16"
+      "h5py>=3.16" \
+      "papermill>=2.6,<3" \
+      "jupyter-collaboration>=5,<6" \
+      "jupyter-server-nbmodel[lab]>=0.2.10,<0.3"
+
+# Server-side execution is a pilot: ship it disabled at the sys-prefix level so
+# the default JupyterLab behaves exactly as before. The server and frontend
+# halves must be toggled together (the nbmodel frontend replaces the notebook
+# cell executor and would 404 without its server extension);
+# etc/jupyter/jupyter_server_config.py re-enables both when RWDDT_SERVER_EXEC=1.
+RUN jupyter server extension disable --sys-prefix \
+      jupyter_server_nbmodel jupyter_server_ydoc jupyter_server_fileid && \
+    jupyter labextension disable --level sys_prefix \
+      @datalayer/jupyter-server-nbmodel \
+      @jupyter/collaboration-extension \
+      @jupyter/docprovider-extension
+
+# Jupyter config is copied after the Python install so editing it does not
+# invalidate the (slow) dependency layer.
+# Jupyter Server config (global)
+RUN mkdir -p /etc/jupyter
+COPY etc/jupyter/jupyter_server_config.py /etc/jupyter/jupyter_server_config.py
+
+# JupyterLab defaults (system-wide)
+RUN mkdir -p /opt/conda/share/jupyter/lab/settings
+COPY etc/jupyter/lab/overrides.json /opt/conda/share/jupyter/lab/settings/overrides.json
 
 # Optional example notebooks via sparse checkout
 RUN if [ "${INCLUDE_NOTEBOOKS}" = "true" ]; then \
@@ -105,6 +128,10 @@ RUN chmod 1777 /home/rwddt
 
 # Ports
 EXPOSE 8888
+
+# In-container helper commands (rwddt-status, rwddt-headless)
+COPY bin/ /usr/local/bin/
+RUN chmod 0755 /usr/local/bin/rwddt-*
 
 # Copy entrypoint
 COPY --chown=rwddt:rwddt entrypoint.sh /home/rwddt/entrypoint.sh

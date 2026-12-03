@@ -34,6 +34,11 @@ repos:
         args: [--shell=bash]
         exclude: ^etc/profile\.d/99-ps1\.sh$
 
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+
   - repo: https://github.com/python-jsonschema/check-jsonschema
     rev: 0.39.0
     hooks:
