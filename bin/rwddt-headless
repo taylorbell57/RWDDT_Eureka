@@ -172,6 +172,9 @@ cmd_run() {
   local log="${run_dir}/${stem}.log"
 
   cd "$NOTEBOOKS_DIR" 2>/dev/null || cd /home/rwddt
+  # Every tqdm refresh becomes a log line and a stream output in the executed
+  # notebook; at the default 10 updates/s both grow very large over hours.
+  export TQDM_MININTERVAL="${TQDM_MININTERVAL:-5}"
   {
     echo "[rwddt-headless] $(now_iso) starting ${input}"
     echo "[rwddt-headless] kernel=${KERNEL} cwd=$(pwd)"

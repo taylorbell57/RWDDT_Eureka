@@ -102,3 +102,11 @@ if _SERVER_EXEC:
     # Keep collaborative history in the container, never on the bind-mounted
     # analyst folder, so recreating the container starts it fresh.
     c.SQLiteYStore.db_path = "/home/rwddt/.jupyter_ystore.db"
+
+    # nbmodel keeps every stream message of a running cell and re-serialises
+    # the whole list each time the browser polls the request, on the server's
+    # event loop. tqdm's default of 10 updates/s makes that list grow by
+    # ~36,000 entries/hour, which stalls live output and cell run-state in the
+    # browser (and the websockets sharing the loop). Kernels inherit this
+    # environment, so throttle progress bars. Override with TQDM_MININTERVAL.
+    os.environ.setdefault("TQDM_MININTERVAL", "5")

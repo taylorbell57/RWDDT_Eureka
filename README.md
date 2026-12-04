@@ -343,6 +343,10 @@ Things to know:
   notebook is running (`./rwddt-run down && ./rwddt-run up`) to clear the collaborative history.
 - ipywidgets and `%matplotlib notebook`/`%matplotlib widget` are **not** supported in this mode; use
   `%matplotlib inline`.
+- Progress bars (`tqdm`) are throttled to one refresh every 5 seconds in this mode (`TQDM_MININTERVAL=5`).
+  The server re-sends every output a running cell has produced each time the page checks on it, and tqdm's
+  default of ten refreshes per second makes that grow until live output and the cell's run-state stop updating.
+  Set `TQDM_MININTERVAL` yourself to change the interval, and avoid very chatty `print` loops in long cells.
 - The server saves notebooks itself (real-time collaboration), so you will no longer see “file changed on disk”
   prompts.
 - To switch an existing run directory's server-side execution setting on or off, re-run the same configure command with or without
