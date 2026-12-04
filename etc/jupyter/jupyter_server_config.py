@@ -106,7 +106,9 @@ if _SERVER_EXEC:
     # nbmodel keeps every stream message of a running cell and re-serialises
     # the whole list each time the browser polls the request, on the server's
     # event loop. tqdm's default of 10 updates/s makes that list grow by
-    # ~36,000 entries/hour, which stalls live output and cell run-state in the
-    # browser (and the websockets sharing the loop). Kernels inherit this
-    # environment, so throttle progress bars. Override with TQDM_MININTERVAL.
-    os.environ.setdefault("TQDM_MININTERVAL", "5")
+    # ~36,000 entries/hour. Kernels inherit this environment, so throttle
+    # progress bars to keep it small in very long cells. This is precautionary;
+    # the partial-output problem seen in testing was caused by outputRecovery
+    # (see etc/jupyter/lab/overrides.json), not by output volume.
+    # Override with TQDM_MININTERVAL.
+    os.environ.setdefault("TQDM_MININTERVAL", "1")
