@@ -1,11 +1,17 @@
 #!/usr/bin/env python
 """Report what is running inside the RW-DDT container without a browser.
 
-Lists every open notebook with its kernel state (busy/idle), the number of
-browser connections attached to that kernel, and the time of the last kernel
-activity, followed by any headless (papermill) runs.
+Prints the JupyterLab access URL (including the login token), then lists every
+open notebook with its kernel state (busy/idle), the number of browser
+connections attached to that kernel, and the time of the last kernel activity,
+followed by any headless (papermill) runs.
+
+Usage:
+  rwddt-status          full report
+  rwddt-status --url    print only the access URL (for scripts)
 """
 import json
+import os
 import subprocess
 import sys
 import urllib.request
@@ -23,6 +29,15 @@ def find_server():
     # The container runs a single Jupyter server; prefer the one on 8888.
     servers.sort(key=lambda s: s.get("port") != 8888)
     return servers[0]
+
+
+def access_url(server):
+    """URL to open on the machine that holds the SSH tunnel / published port."""
+    # HOST_PORT is the host-side port; the container itself always listens on 8888.
+    port = os.environ.get("HOST_PORT") or server.get("port")
+    url = f"http://localhost:{port}{server.get('base_url', '/')}"
+    token = server.get("token")
+    return f"{url}?token={token}" if token else url
 
 
 def api_get(server, path):
@@ -76,6 +91,8 @@ def report_jupyter():
 
     print(f"Jupyter server: running (pid {server.get('pid')}, "
           f"container port {server.get('port')})")
+    print(f"Access URL:     {access_url(server)}")
+    print("                (needs your SSH tunnel; see ./rwddt-run url)")
     print()
 
     rows = []
@@ -111,8 +128,16 @@ def report_jupyter():
 
 
 def main():
-    if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
+    args = sys.argv[1:]
+    if args and args[0] in ("-h", "--help"):
         print(__doc__.strip())
+        return 0
+    if args and args[0] == "--url":
+        server = find_server()
+        if server is None:
+            print("Jupyter server is not running", file=sys.stderr)
+            return 1
+        print(access_url(server))
         return 0
     rc = report_jupyter()
     print()

@@ -253,13 +253,15 @@ cd runs/<planet>_checkpoint1_maxvisit12
 
 If the URL/token doesn’t appear immediately, wait ~5–15 seconds and run `./rwddt-run logs` again.
 
+Once the container is running, `./rwddt-run url` (and `./rwddt-run status`) also print the full login URL including the token, so you don't have to dig through the logs. A new token is generated every time the container starts.
+
 ### Remote host port-forwarding
 
 If Docker is running on a remote host, you’ll need SSH port forwarding. The recommended way of connecting to the server is the
 auto-reconnecting helper [`scripts/rwddt-tunnel`](scripts/rwddt-tunnel), which you run **on your laptop**:
 
 ```bash
-# On the server, in your run directory: prints the exact commands for your run
+# On the server, in your run directory: prints the exact commands and login URL for your run
 ./rwddt-run url
 
 # On your laptop (one-time download, then start the tunnel)

@@ -308,7 +308,17 @@ case "$cmd" in
     echo "  ssh -L ${HOST_PORT}:localhost:${HOST_PORT} <user>@<remote-host>"
     echo "  (Keep that terminal open while you use JupyterLab; type 'exit' to close the tunnel.)"
     echo "Then open:"
-    echo "  http://localhost:${HOST_PORT}/"
+    ACCESS_URL=""
+    if [[ -n "$(running_container_id 2>/dev/null)" ]]; then
+      ACCESS_URL="$(exec_in rwddt-status --url 2>/dev/null | tr -d '\r' | tail -n 1)" || ACCESS_URL=""
+    fi
+    if [[ "$ACCESS_URL" == http* ]]; then
+      echo "  ${ACCESS_URL}"
+    else
+      echo "  http://localhost:${HOST_PORT}/"
+      echo "  (Container is not running, so the login token is not available yet."
+      echo "   Run './rwddt-run up', then './rwddt-run url' again.)"
+    fi
     echo
     echo "After a dropped connection, use 'Kernel > Reconnect to Kernel' in JupyterLab;"
     echo "do NOT reload the page while cells are running. Check kernels with: ./rwddt-run status"
@@ -321,7 +331,7 @@ Commands:
   up        Start container, checking for a newer image by default
   update    Stop, pull/rebuild, relaunch, and verify the running image
   logs      Follow logs (TTY) or print tail (piped)
-  url       Show port-forward + URL (incl. auto-reconnecting tunnel helper)
+  url       Show port-forward + login URL with token (incl. auto-reconnecting tunnel helper)
   info      Show configuration summary for this run directory
   ps        Container status (docker compose ps)
   status    Container status plus notebook kernels (busy/idle, attached browsers) and headless runs
