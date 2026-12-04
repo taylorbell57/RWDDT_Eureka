@@ -1,7 +1,7 @@
 # Template for RW-DDT Jupyter container
 # Replace <project_name>, <analysis_dir_host>, <mast_stage1_host>, <uncalibrated_host>,
 # <planet>, <visit>, <analyst>, <uid>, <gid>, <hostport>,
-# <crds_dir>, <crds_target>, <crds_bind_mode>, and <crds_path>.
+# <crds_dir>, <crds_target>, <crds_bind_mode>, <crds_path>, and <server_exec>.
 #
 # Note: <visit> should be the visit directory name (e.g., "visit12").
 # Do not commit this file after filling in paths. Keep user-specific versions local.
@@ -25,7 +25,7 @@ services:
     #     NB_GID: ${GID:-1000}
     #     EUREKA_REF: ${EUREKA_REF:-2b95c5f}
     #     NOTEBOOKS_REPO: ${NOTEBOOKS_REPO:-https://github.com/taylorbell57/rocky-worlds-notebooks.git}
-    #     NOTEBOOKS_REF: ${NOTEBOOKS_REF:-d9d3412}
+    #     NOTEBOOKS_REF: ${NOTEBOOKS_REF:-3cca919}
     #     INCLUDE_NOTEBOOKS: ${INCLUDE_NOTEBOOKS:-true}
 
     init: true
@@ -73,6 +73,11 @@ services:
       CRDS_PATH: ${CRDS_PATH:-<crds_path>}
 
       CONDA_CHANGEPS1: "no"
+
+      # Server-side execution pilot (set by configure_docker_compose.sh --server-exec).
+      # Intentionally not overridable from the shell: changing it recreates the
+      # container, which would stop any running notebooks.
+      RWDDT_SERVER_EXEC: "<server_exec>"
 
       # Used by entrypoint messaging (container listens on 8888 regardless)
       HOST_PORT: <hostport>

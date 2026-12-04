@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# rwddt-tunnel: resilient SSH port-forward from your laptop to a remote RW-DDT
+# JupyterLab container. Run this on YOUR LAPTOP (macOS or Linux), not on the
+# server. It keeps the tunnel up across Wi-Fi drops, sleep/wake, and network
+# changes, and detects a stale tunnel that is still holding the local port.
+#
+# Usage:
+#   rwddt-tunnel <user>@<remote-host> <port> [extra ssh options...]
+#
+# Example:
+#   ./rwddt-tunnel jdoe@servername.example.edu 23456
+#
+# Then open http://localhost:<port>/ in your browser. Ctrl-C stops the tunnel.
+set -uo pipefail
+
+RETRY_DELAY="${RWDDT_TUNNEL_RETRY:-5}"
+
+usage() {
+  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+ts() { date '+%H:%M:%S'; }
+say() { echo "[$(ts)] $*"; }
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  usage
+  exit 0
+fi
+if [[ $# -lt 2 ]]; then
+  usage >&2
+  exit 2
+fi
+
+TARGET="$1"
+PORT="$2"
+shift 2
+EXTRA_SSH_OPTS=("$@")
+
+if ! [[ "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
+  echo "ERROR: <port> must be a number between 1 and 65535 (got '$PORT')." >&2
+  exit 2
+fi
+
+# Print "<pid> <command>" for processes listening on local <port>.
+port_owners() {
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | awk 'NR > 1 {print $2, $1}' | sort -u
+  elif command -v ss >/dev/null 2>&1; then
+    ss -ltnpH "sport = :$PORT" 2>/dev/null \
+      | sed -nE 's/.*users:\(\("([^"]+)",pid=([0-9]+).*/\2 \1/p' | sort -u
+  fi
+}
+
+check_local_port() {
+  local owners pid cmd answer
+  owners="$(port_owners)"
+  [[ -z "$owners" ]] && return 0
+
+  # The owner list is read on fd 3 so stdin stays attached to the terminal for
+  # the confirmation prompt below.
+  while read -r -u 3 pid cmd; do
+    [[ -n "$pid" ]] || continue
+    if [[ "$cmd" == ssh* ]]; then
+      echo "Local port $PORT is held by an existing ssh process (PID $pid):"
+      ps -o pid=,command= -p "$pid" 2>/dev/null | sed 's/^/  /'
+      echo "This is usually a stale tunnel left over from a dropped connection;"
+      echo "while it exists, a new tunnel cannot forward anything."
+      if [[ -t 0 ]]; then
+        read -r -p "Kill PID $pid and continue? [y/N] " answer
+        if [[ "$answer" =~ ^[Yy] ]]; then
+          kill "$pid" && sleep 1
+          continue
+        fi
+      fi
+      echo "Stop it with:  kill $pid   (then re-run rwddt-tunnel)" >&2
+      exit 1
+    else
+      echo "ERROR: local port $PORT is in use by '$cmd' (PID $pid), not ssh." >&2
+      echo "Free that port, or forward to a different local port manually:" >&2
+      echo "  ssh -N -L <other_port>:localhost:$PORT $TARGET" >&2
+      exit 1
+    fi
+  done 3<<< "$owners"
+
+  if [[ -n "$(port_owners)" ]]; then
+    echo "ERROR: local port $PORT is still in use." >&2
+    exit 1
+  fi
+}
+
+check_local_port
+
+trap 'echo; say "Tunnel stopped."; exit 0' INT TERM
+
+say "Forwarding http://localhost:${PORT}/ -> ${TARGET} (container port ${PORT})"
+say "Open http://localhost:${PORT}/ in your browser. Press Ctrl-C to stop."
+say "If JupyterLab shows the kernel as disconnected after a drop, use"
+say "'Kernel > Reconnect to Kernel' (do not reload the page)."
+
+while true; do
+  start=$(date +%s)
+  say "Connecting ..."
+  # -N: no remote command; ServerAlive*: notice a dead link within ~45 s;
+  # ExitOnForwardFailure: fail loudly instead of running without the forward.
+  ssh -N \
+    -o ServerAliveInterval=15 \
+    -o ServerAliveCountMax=3 \
+    -o ExitOnForwardFailure=yes \
+    -o ConnectTimeout=10 \
+    -o TCPKeepAlive=yes \
+    -L "${PORT}:localhost:${PORT}" \
+    ${EXTRA_SSH_OPTS[@]+"${EXTRA_SSH_OPTS[@]}"} \
+    "$TARGET"
+  rc=$?
+  elapsed=$(( $(date +%s) - start ))
+
+  if [[ $rc -eq 255 && $elapsed -lt 3 ]]; then
+    # Fast failures are usually auth/forward problems; re-check the port so a
+    # stale tunnel is reported instead of retried forever.
+    check_local_port
+  fi
+  say "Tunnel down (ssh exit ${rc}). Reconnecting in ${RETRY_DELAY}s (Ctrl-C to quit) ..."
+  sleep "$RETRY_DELAY"
+done

@@ -1,0 +1,153 @@
+#!/usr/bin/env python
+"""Report what is running inside the RW-DDT container without a browser.
+
+Prints the JupyterLab access URL (including the login token), then lists every
+open notebook with its kernel state (busy/idle), the number of browser
+connections attached to that kernel, and the time of the last kernel activity,
+followed by any headless (papermill) runs.
+
+Usage:
+  rwddt-status          full report
+  rwddt-status --url    print only the access URL (for scripts)
+"""
+import json
+import os
+import subprocess
+import sys
+import urllib.request
+from datetime import UTC, datetime
+
+
+def find_server():
+    try:
+        from jupyter_server.serverapp import list_running_servers
+    except ImportError:
+        return None
+    servers = list(list_running_servers())
+    if not servers:
+        return None
+    # The container runs a single Jupyter server; prefer the one on 8888.
+    servers.sort(key=lambda s: s.get("port") != 8888)
+    return servers[0]
+
+
+def access_url(server):
+    """URL to open on the machine that holds the SSH tunnel / published port."""
+    # HOST_PORT is the host-side port; the container itself always listens on 8888.
+    port = os.environ.get("HOST_PORT") or server.get("port")
+    url = f"http://localhost:{port}{server.get('base_url', '/')}"
+    token = server.get("token")
+    return f"{url}?token={token}" if token else url
+
+
+def api_get(server, path):
+    base = f"http://127.0.0.1:{server['port']}{server.get('base_url', '/')}"
+    req = urllib.request.Request(base.rstrip("/") + path)
+    token = server.get("token")
+    if token:
+        req.add_header("Authorization", f"token {token}")
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.load(resp)
+
+
+def age(timestamp):
+    if not timestamp:
+        return "-"
+    try:
+        then = datetime.fromisoformat(timestamp)
+    except ValueError:
+        return timestamp
+    seconds = int((datetime.now(UTC) - then).total_seconds())
+    if seconds < 60:
+        return f"{seconds}s ago"
+    if seconds < 3600:
+        return f"{seconds // 60}m ago"
+    if seconds < 86400:
+        return f"{seconds // 3600}h{(seconds % 3600) // 60:02d}m ago"
+    return f"{seconds // 86400}d{(seconds % 86400) // 3600:02d}h ago"
+
+
+def print_table(rows, headers):
+    widths = [len(h) for h in headers]
+    for row in rows:
+        widths = [max(w, len(str(c))) for w, c in zip(widths, row)]
+    fmt = "  ".join(f"{{:<{w}}}" for w in widths)
+    print(fmt.format(*headers))
+    for row in rows:
+        print(fmt.format(*[str(c) for c in row]))
+
+
+def report_jupyter():
+    server = find_server()
+    if server is None:
+        print("Jupyter server: NOT RUNNING (no runtime file found)")
+        return 1
+    try:
+        sessions = api_get(server, "/api/sessions")
+        kernels = api_get(server, "/api/kernels")
+    except Exception as exc:  # noqa: BLE001 - report any connection failure
+        print(f"Jupyter server: UNREACHABLE on port {server.get('port')} ({exc})")
+        return 1
+
+    print(f"Jupyter server: running (pid {server.get('pid')}, "
+          f"container port {server.get('port')})")
+    print(f"Access URL:     {access_url(server)}")
+    print("                (needs your SSH tunnel; see ./rwddt-run url)")
+    print()
+
+    rows = []
+    seen = set()
+    for s in sorted(sessions, key=lambda s: s.get("path", "")):
+        k = s.get("kernel") or {}
+        seen.add(k.get("id"))
+        rows.append([
+            s.get("path", "-"),
+            k.get("execution_state", "-"),
+            k.get("connections", "-"),
+            age(k.get("last_activity")),
+        ])
+    for k in kernels:
+        if k.get("id") in seen:
+            continue
+        rows.append([
+            f"(kernel without notebook) {k.get('id', '')[:8]}",
+            k.get("execution_state", "-"),
+            k.get("connections", "-"),
+            age(k.get("last_activity")),
+        ])
+
+    if rows:
+        print_table(rows, ["NOTEBOOK", "KERNEL", "BROWSERS", "LAST ACTIVITY"])
+        print()
+        print("KERNEL busy = a cell is still executing. BROWSERS 0 = no tab is "
+              "attached; output is being buffered\nuntil you reconnect "
+              "(use Kernel > Reconnect to Kernel, do not reload the page).")
+    else:
+        print("No open notebooks / kernels.")
+    return 0
+
+
+def main():
+    args = sys.argv[1:]
+    if args and args[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    if args and args[0] == "--url":
+        server = find_server()
+        if server is None:
+            print("Jupyter server is not running", file=sys.stderr)
+            return 1
+        print(access_url(server))
+        return 0
+    rc = report_jupyter()
+    print()
+    print("Headless runs:")
+    try:
+        subprocess.run(["rwddt-headless", "list"], check=False)
+    except FileNotFoundError:
+        print("  (rwddt-headless not available)")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

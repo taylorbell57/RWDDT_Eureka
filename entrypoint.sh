@@ -270,11 +270,21 @@ echo -e "${GREEN} Access URL: ${URL}${NC}"
 echo -e "${GREEN} If Docker is on a remote host, forward the port first (run on your local machine):${NC}"
 echo -e "${GREEN}   ssh -L ${HOST_PORT}:localhost:${HOST_PORT} <user>@<remote-host>${NC}"
 echo -e "${GREEN}   (Keep that terminal open while you use JupyterLab; type 'exit' to close the tunnel.)${NC}"
+echo -e "${GREEN}   For an auto-reconnecting tunnel, see: ./rwddt-run url${NC}"
+echo -e "${GREEN} After a dropped connection: use 'Kernel > Reconnect to Kernel' in JupyterLab.${NC}"
+echo -e "${GREEN}   Do NOT reload the page while cells are running (output would be lost).${NC}"
+# The toggle itself is applied by /etc/jupyter/jupyter_server_config.py.
+if [[ "${RWDDT_SERVER_EXEC:-0}" = "1" ]]; then
+  echo -e "${GREEN} SERVER-SIDE EXECUTION ENABLED (pilot): cell output survives page reloads.${NC}"
+  echo -e "${GREEN}   Not supported in this mode: ipywidgets and '%matplotlib notebook'/'widget'.${NC}"
+fi
 echo -e "${GREEN}====================================================================${NC}"
 echo
 echo "To attach to the persistent Jupyter tmux session inside the container:"
 echo "  From the host, in your run directory: ./rwddt-run exec tmux attach -t $SESSION"
 echo "Detach from tmux with Ctrl-b then d."
+echo "Check kernels without a browser:        ./rwddt-run status"
+echo "Run a notebook headless (no browser):   ./rwddt-run execute <notebook.ipynb>"
 
 # Keep PID 1 alive while tmux session exists
 while tmux has-session -t "$SESSION" 2>/dev/null; do
