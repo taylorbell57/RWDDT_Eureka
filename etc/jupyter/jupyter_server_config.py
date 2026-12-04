@@ -103,6 +103,14 @@ if _SERVER_EXEC:
     # analyst folder, so recreating the container starts it fresh.
     c.SQLiteYStore.db_path = "/home/rwddt/.jupyter_ystore.db"
 
+    # By default the server deletes a document's room (and stops autosaving it)
+    # 60 s after the last browser disconnects, while nbmodel keeps writing a
+    # running cell's output into the now-orphaned object. Output produced after
+    # that point would never reach the saved notebook, which defeats surviving a
+    # dropped connection. None keeps rooms alive; the memory cost is one small
+    # in-memory copy per notebook opened since the container started.
+    c.YDocExtension.document_cleanup_delay = None
+
     # nbmodel keeps every stream message of a running cell and re-serialises
     # the whole list each time the browser polls the request, on the server's
     # event loop. tqdm's default of 10 updates/s makes that list grow by

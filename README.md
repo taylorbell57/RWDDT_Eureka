@@ -351,7 +351,9 @@ Things to know:
 - The browser-side “Recover the outputs over HTTP” option (`outputRecovery`) is deliberately **off**. Turning it on
   made live output show only part of a cell's output until the page was refreshed.
 - The server saves notebooks itself (real-time collaboration), so you will no longer see “file changed on disk”
-  prompts.
+  prompts. It keeps each opened notebook's server-side copy alive for the life of the container, so output from a
+  running cell keeps being saved even if you stay disconnected for hours. This costs a small amount of memory per
+  notebook opened.
 - To switch an existing run directory's server-side execution setting on or off, re-run the same configure command with or without
   `--server-exec` plus `--force`, then `./rwddt-run up` (this recreates the container, so do it when nothing is
   running). `./rwddt-run info` shows the current setting.
