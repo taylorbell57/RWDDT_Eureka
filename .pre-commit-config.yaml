@@ -35,7 +35,7 @@ repos:
         exclude: ^etc/profile\.d/99-ps1\.sh$
 
   - repo: https://github.com/python-jsonschema/check-jsonschema
-    rev: 0.39.0
+    rev: 0.40.0
     hooks:
       - id: check-compose-spec
       - id: check-github-issue-forms
