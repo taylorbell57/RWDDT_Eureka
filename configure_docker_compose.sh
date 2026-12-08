@@ -26,8 +26,11 @@ umask 002
 # Optional:
 #   --force        Overwrite generated files inside the run directory if they already exist.
 #   --build-local  Generate docker-compose.yml to build the image locally instead of pulling
-#                  from Docker Hub. Copies Dockerfile, entrypoint.sh, and etc/ into the run
+#                  from Docker Hub. Copies Dockerfile, entrypoint.sh, etc/, and bin/ into the run
 #                  directory so the build stays reproducible even if this repo changes later.
+#   --server-exec  Enable the server-side execution pilot (jupyter-collaboration +
+#                  jupyter-server-nbmodel) so cell output survives page reloads and dropped
+#                  SSH tunnels. Baked into docker-compose.yml; re-run with --force to change.
 #
 # Outputs a run directory under:
 #   runs/<planet>_<visit>/                     (structured)
@@ -66,7 +69,7 @@ WRAPPER="rwddt-run"
 # Files/dirs needed to build the image locally (relative to SCRIPT_DIR); copied
 # into the run directory with --build-local so the run stays reproducible even
 # if this repo's Dockerfile/etc later change.
-BUILD_CONTEXT_ITEMS=(Dockerfile entrypoint.sh etc)
+BUILD_CONTEXT_ITEMS=(Dockerfile entrypoint.sh etc bin)
 
 # -------- helpers --------
 sanitize() {
@@ -79,7 +82,7 @@ usage() {
   cat <<'USAGE'
 Usage:
   Structured mode (recommended):
-    ./configure_docker_compose.sh [--force] [--build-local] <rootdir> <planet> <visit_num> <analyst> [<crds_dir>] [split|single]
+    ./configure_docker_compose.sh [--force] [--build-local] [--server-exec] <rootdir> <planet> <visit_num> <analyst> [<crds_dir>] [split|single]
 
     Notes:
       - <visit_num> must be an integer (e.g. 12). For backward compatibility also accepts:
@@ -87,10 +90,10 @@ Usage:
         and will normalize to: visit12 (no zero padding).
 
   Simple mode (quick tests; no required host structure; no persistence by default):
-    ./configure_docker_compose.sh --simple [--force] [--build-local] [<crds_dir>] [split|single]
+    ./configure_docker_compose.sh --simple [--force] [--build-local] [--server-exec] [<crds_dir>] [split|single]
 
   Checkpoint mode (joint Stage 5 using multiple visits' outputs):
-    ./configure_docker_compose.sh --checkpoint [--force] [--build-local] <rootdir> <planet> <checkpoint> <analyst> <max_visit_num> \
+    ./configure_docker_compose.sh --checkpoint [--force] [--build-local] [--server-exec] <rootdir> <planet> <checkpoint> <analyst> <max_visit_num> \
         [<crds_dir>] [split|single]
 
     Notes:
@@ -107,8 +110,12 @@ General:
   - <rootdir> must be an absolute path.
   - --force overwrites generated files in the run directory (docker-compose.yml/.rwddt_state/rwddt-run).
   - --build-local switches the generated docker-compose.yml to build the image locally, and copies
-    Dockerfile, entrypoint.sh, and etc/ into the run directory so the build stays reproducible even
-    if this repo is later updated.
+    Dockerfile, entrypoint.sh, etc/, and bin/ into the run directory so the build stays reproducible
+    even if this repo is later updated.
+  - --server-exec enables the server-side execution pilot (cell output survives page reloads and
+    dropped SSH tunnels; ipywidgets and '%matplotlib notebook/widget' are not supported). To switch
+    an existing run directory on or off, re-run the same command with/without it plus --force, then
+    './rwddt-run up' (this recreates the container, so do it when no notebook is running).
 USAGE
 }
 
@@ -294,13 +301,16 @@ elif [[ "${1:-}" == "--checkpoint" ]]; then
 fi
 
 # Optional flags: refuse-to-overwrite guard can be bypassed with --force;
-# --build-local switches the generated compose file to build the image locally.
+# --build-local switches the generated compose file to build the image locally;
+# --server-exec enables the server-side execution pilot in the generated compose file.
 FORCE=0
 BUILD_LOCAL=0
-while [[ "${1:-}" == "--force" || "${1:-}" == "--build-local" ]]; do
+SERVER_EXEC=0
+while [[ "${1:-}" == "--force" || "${1:-}" == "--build-local" || "${1:-}" == "--server-exec" ]]; do
   case "$1" in
     --force) FORCE=1 ;;
     --build-local) BUILD_LOCAL=1 ;;
+    --server-exec) SERVER_EXEC=1 ;;
   esac
   shift
 done
@@ -645,6 +655,7 @@ replace_placeholder "$OUTPUT_PATH" "crds_bind_mode" "$CRDS_BIND_MODE"
 replace_placeholder "$OUTPUT_PATH" "crds_dir" "$CRDS_DIR"
 replace_placeholder "$OUTPUT_PATH" "crds_target" "$CRDS_TARGET"
 replace_placeholder "$OUTPUT_PATH" "crds_path" "$CRDS_PATH"
+replace_placeholder "$OUTPUT_PATH" "server_exec" "$SERVER_EXEC"
 
 # Remove sed backups (created by sed -i.bak)
 rm -f "${OUTPUT_PATH}.bak" 2>/dev/null || true
@@ -669,6 +680,7 @@ write_kv() {
   write_kv HOST_PORT "$HOST_PORT"
   write_kv COMPOSE_FILE "$OUTPUT_FILE"
   write_kv BUILD_LOCAL "$BUILD_LOCAL"
+  write_kv SERVER_EXEC "$SERVER_EXEC"
 
   if [[ "$MODE" == "checkpoint" ]]; then
     write_kv CHECKPOINT "$CHECKPOINT"
@@ -699,6 +711,11 @@ echo "  CRDS dir    = \"$CRDS_DIR\""
 echo "  CRDS layout = \"$CRDS_LAYOUT\""
 echo "  CRDS target = \"$CRDS_TARGET\" (container)"
 echo "  CRDS mode   = \"$CRDS_BIND_MODE\""
+if [[ "$SERVER_EXEC" -eq 1 ]]; then
+  echo "  server exec = enabled (pilot; output survives page reloads)"
+else
+  echo "  server exec = disabled (enable with --server-exec)"
+fi
 if [[ "$BUILD_LOCAL" -eq 1 ]]; then
   echo "  image       = build locally (Dockerfile in this repo)"
   echo "  build ctx   = copied into run directory (${BUILD_CONTEXT_ITEMS[*]})"
@@ -738,6 +755,7 @@ echo "  ./$WRAPPER up"
 echo "  ./$WRAPPER logs   # shows Jupyter URL + token"
 echo "                     # (If it looks empty at first, wait ~5–15 seconds and run it again.)"
 echo "  ./$WRAPPER url    # prints ssh port-forward helper"
+echo "  ./$WRAPPER status # shows whether notebook kernels are busy/idle (no browser needed)"
 echo
 echo "The 'up' command checks for a newer Docker image automatically."
 echo "Use './$WRAPPER update' only to force a fresh container recreation."

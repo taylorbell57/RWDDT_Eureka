@@ -132,6 +132,16 @@ print_running_image() {
 }
 
 cmd="${1:-}"; shift || true
+# Run a command in the container, allocating a TTY only when attached to one
+# (so these commands also work from scripts and CI).
+exec_in() {
+  if [[ -t 0 && -t 1 ]]; then
+    "${DC[@]}" exec rwddt_eureka "$@"
+  else
+    "${DC[@]}" exec -T rwddt_eureka "$@"
+  fi
+}
+
 case "$cmd" in
   up)
     case "$PULL_POLICY" in
@@ -194,7 +204,7 @@ case "$cmd" in
     "${DC[@]}" down --remove-orphans
     echo "Stopped: ${PROJECT_NAME}"
     ;;
-  ps|status)
+  ps)
     "${DC[@]}" ps
     ;;
   logs)
@@ -209,12 +219,47 @@ case "$cmd" in
   exec)
     "${DC[@]}" exec rwddt_eureka "$@"
     ;;
+  status)
+    "${DC[@]}" ps
+    echo
+    exec_in rwddt-status
+    ;;
+  execute)
+    if [[ $# -ne 1 ]]; then
+      echo "Usage: ./rwddt-run execute <notebook.ipynb>" >&2
+      echo "  Path is relative to /home/rwddt/notebooks (or /home/rwddt), or absolute in the container." >&2
+      exit 1
+    fi
+    exec_in rwddt-headless start "$1"
+    echo
+    echo "Follow progress:  ./rwddt-run runlog"
+    echo "List runs:        ./rwddt-run runs"
+    echo "Stop this run:    ./rwddt-run stoprun"
+    ;;
+  runs)
+    exec_in rwddt-headless list
+    ;;
+  runlog)
+    if [ -t 1 ]; then
+      exec_in rwddt-headless log "$@" --follow
+    else
+      exec_in rwddt-headless log "$@"
+    fi
+    ;;
+  stoprun)
+    exec_in rwddt-headless stop "$@"
+    ;;
   info)
     echo "Run directory: ${HERE}"
     echo "Project:      ${PROJECT_NAME}"
     echo "Compose file: ${COMPOSE_FILE}"
     echo "Host port:    ${HOST_PORT}"
     echo "Mode:         ${MODE:-structured}"
+    if [[ "${SERVER_EXEC:-0}" == "1" ]]; then
+      echo "Server exec:  enabled (pilot)"
+    else
+      echo "Server exec:  disabled"
+    fi
     if [[ "${MODE:-structured}" == "checkpoint" ]]; then
       echo "Planet:       ${PLANET}"
       echo "Checkpoint:   ${CHECKPOINT:-}"
@@ -251,11 +296,32 @@ case "$cmd" in
       fi
     fi
     echo
-    echo "Forward it (example):"
+    REMOTE_HOST="$(hostname -f 2>/dev/null || hostname)"
+    REPO_ROOT="$(cd "${HERE}/../.." && pwd)"
+    echo "Recommended: auto-reconnecting tunnel (run these on YOUR LAPTOP):"
+    echo "  # one-time download of the helper script"
+    echo "  scp ${USER:-<user>}@${REMOTE_HOST}:${REPO_ROOT}/scripts/rwddt-tunnel . && chmod +x rwddt-tunnel"
+    echo "  #   (or: curl -fsSLo rwddt-tunnel https://raw.githubusercontent.com/taylorbell57/RWDDT_Eureka/main/scripts/rwddt-tunnel && chmod +x rwddt-tunnel)"
+    echo "  ./rwddt-tunnel ${USER:-<user>}@${REMOTE_HOST} ${HOST_PORT}"
+    echo
+    echo "Or forward it manually:"
     echo "  ssh -L ${HOST_PORT}:localhost:${HOST_PORT} <user>@<remote-host>"
     echo "  (Keep that terminal open while you use JupyterLab; type 'exit' to close the tunnel.)"
     echo "Then open:"
-    echo "  http://localhost:${HOST_PORT}/"
+    ACCESS_URL=""
+    if [[ -n "$(running_container_id 2>/dev/null)" ]]; then
+      ACCESS_URL="$(exec_in rwddt-status --url 2>/dev/null | tr -d '\r' | tail -n 1)" || ACCESS_URL=""
+    fi
+    if [[ "$ACCESS_URL" == http* ]]; then
+      echo "  ${ACCESS_URL}"
+    else
+      echo "  http://localhost:${HOST_PORT}/"
+      echo "  (Container is not running, so the login token is not available yet."
+      echo "   Run './rwddt-run up', then './rwddt-run url' again.)"
+    fi
+    echo
+    echo "After a dropped connection, use 'Kernel > Reconnect to Kernel' in JupyterLab;"
+    echo "do NOT reload the page while cells are running. Check kernels with: ./rwddt-run status"
     ;;
   *)
     cat <<'USAGE'
@@ -265,11 +331,18 @@ Commands:
   up        Start container, checking for a newer image by default
   update    Stop, pull/rebuild, relaunch, and verify the running image
   logs      Follow logs (TTY) or print tail (piped)
-  url       Show port-forward + URL
+  url       Show port-forward + login URL with token (incl. auto-reconnecting tunnel helper)
   info      Show configuration summary for this run directory
-  ps        Status
+  ps        Container status (docker compose ps)
+  status    Container status plus notebook kernels (busy/idle, attached browsers) and headless runs
   exec ...  Run a command inside container (e.g. ./rwddt-run exec bash)
   down      Stop/remove this dataset container
+
+Headless execution (no browser needed; survives disconnects):
+  execute <nb>    Run a whole notebook in the background with papermill
+  runs            List headless runs and their status
+  runlog [run]    Show/follow the log of a run (default: newest)
+  stoprun [run]   Interrupt a running headless run (default: newest running)
 
 Environment:
   RWDDT_PULL_POLICY=always|missing|never
