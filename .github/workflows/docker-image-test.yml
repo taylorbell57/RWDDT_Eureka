@@ -71,7 +71,7 @@ jobs:
           sleep 30
 
           # Confirm the entrypoint printed the access URL line
-          timeout 120s ./rwddt-run logs | grep -m 1 -E 'Access URL: http://localhost:[0-9]+/\?token=' >/dev/null
+          timeout 120s ./rwddt-run logs | grep -E 'Access URL: http://localhost:[0-9]+/\?token=' >/dev/null
 
           # New wrapper commands work non-interactively
           ./rwddt-run status | tee /tmp/rwddt_status.txt
@@ -106,7 +106,7 @@ jobs:
           sleep 30
 
           # Check that entrypoint printed the access URL
-          timeout 120s docker logs "${NAME}" | grep -m 1 -E 'Access URL: http://localhost:[0-9]+/\?token=' >/dev/null
+          timeout 120s docker logs "${NAME}" | grep -E 'Access URL: http://localhost:[0-9]+/\?token=' >/dev/null
 
           # Check that the tmux session exists (entrypoint runs Jupyter inside tmux)
           docker exec "${NAME}" tmux has-session -t jlab
@@ -173,7 +173,7 @@ jobs:
             rwddt_eureka:test
 
           sleep 30
-          timeout 120s docker logs "${NAME}" | grep -m 1 -E 'Access URL: http://localhost:[0-9]+/\?token=' >/dev/null
+          timeout 120s docker logs "${NAME}" | grep -E 'Access URL: http://localhost:[0-9]+/\?token=' >/dev/null
           docker exec -i "${NAME}" python - 1 < .github/scripts/check_server_exec.py
 
       - name: Extract EUREKA_REF from Dockerfile ARG
