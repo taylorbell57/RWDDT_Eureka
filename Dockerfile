@@ -54,7 +54,8 @@ RUN mkdir -p /home/rwddt/.jupyter/lab/workspaces \
 
 # Install Python and Eureka (no pip cache stored during build).
 # Clang avoids GCC 9's incomplete-type errors in NumPy limited-API builds of
-# photutils and stsci.stimage on Linux ARM64. It is scoped to those packages
+# photutils, stsci.stimage, and synphot on Linux ARM64 (synphot 1.9.0 ships no
+# aarch64 wheel; jwst pulls it in). It is scoped to those packages
 # because clang-built OpenMP extensions that link GCC's libgomp (e.g.,
 # catwoman) fail at import with undefined __kmpc_* symbols. Keep the photutils
 # constraint in sync with Eureka so pip does not rebuild it with GCC below.
@@ -66,7 +67,8 @@ RUN mkdir -p /home/rwddt/.jupyter/lab/workspaces \
 RUN mamba install -y -c conda-forge python=3.13 && \
     CC=clang CXX=clang++ python -m pip install --no-cache-dir \
       "photutils<3.1" \
-      stsci.stimage && \
+      stsci.stimage \
+      "synphot>=1.6" && \
     python -m pip install --no-cache-dir \
       "eureka-bang[rwddt]@git+https://github.com/kevin218/Eureka.git@${EUREKA_REF}" \
       "h5py>=3.16" \
