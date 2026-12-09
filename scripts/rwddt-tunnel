@@ -14,6 +14,7 @@
 set -uo pipefail
 
 RETRY_DELAY="${RWDDT_TUNNEL_RETRY:-5}"
+MAX_RETRY_DELAY="${RWDDT_TUNNEL_MAX_RETRY:-60}"
 
 usage() {
   sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
@@ -92,33 +93,85 @@ check_local_port
 
 trap 'echo; say "Tunnel stopped."; exit 0' INT TERM
 
+# ssh creates this file (via LocalCommand) only after the login succeeded and
+# the local port is being forwarded, so we can tell a dropped tunnel apart from
+# a login that never completed.
+UP_MARKER="$(mktemp "${TMPDIR:-/tmp}/rwddt-tunnel.XXXXXX")" || exit 1
+trap 'rm -f "$UP_MARKER"' EXIT
+
+# Wait before the next attempt; on a terminal, Enter retries immediately.
+wait_before_retry() {
+  local delay="$1" _
+  if [[ -t 0 ]]; then
+    say "Retrying in ${delay}s. Press Enter to retry now, or Ctrl-C to quit."
+    read -r -t "$delay" _ || true
+  else
+    say "Retrying in ${delay}s (Ctrl-C to quit) ..."
+    sleep "$delay"
+  fi
+}
+
 say "Forwarding http://localhost:${PORT}/ -> ${TARGET} (container port ${PORT})"
 say "Open http://localhost:${PORT}/ in your browser. Press Ctrl-C to stop."
+say "If your server asks for a password or 2FA, you'll be asked again after each drop."
 say "If JupyterLab shows the kernel as disconnected after a drop, use"
 say "'Kernel > Reconnect to Kernel' (do not reload the page)."
 
+failures=0
 while true; do
+  rm -f "$UP_MARKER"
   start=$(date +%s)
   say "Connecting ..."
   # -N: no remote command; ServerAlive*: notice a dead link within ~45 s;
   # ExitOnForwardFailure: fail loudly instead of running without the forward.
+  # ControlPath=none: always a standalone connection, so LocalCommand runs.
   ssh -N \
     -o ServerAliveInterval=15 \
     -o ServerAliveCountMax=3 \
     -o ExitOnForwardFailure=yes \
     -o ConnectTimeout=10 \
     -o TCPKeepAlive=yes \
+    -o ControlMaster=no \
+    -o ControlPath=none \
+    -o PermitLocalCommand=yes \
+    -o "LocalCommand=touch '${UP_MARKER}'; echo '[rwddt-tunnel] Tunnel is up: http://localhost:${PORT}/'" \
     -L "${PORT}:localhost:${PORT}" \
     ${EXTRA_SSH_OPTS[@]+"${EXTRA_SSH_OPTS[@]}"} \
     "$TARGET"
   rc=$?
   elapsed=$(( $(date +%s) - start ))
 
+  if [[ -f "$UP_MARKER" ]]; then
+    # The tunnel was working and then dropped: reconnect promptly.
+    failures=0
+    say "Tunnel down after ${elapsed}s (ssh exit ${rc})."
+    wait_before_retry "$RETRY_DELAY"
+    continue
+  fi
+
+  # The tunnel never came up (unreachable network, failed or timed-out login,
+  # or the server refusing connections). Back off so we don't keep hitting the
+  # server, which can lock accounts or trigger more 2FA prompts.
   if [[ $rc -eq 255 && $elapsed -lt 3 ]]; then
-    # Fast failures are usually auth/forward problems; re-check the port so a
-    # stale tunnel is reported instead of retried forever.
+    # Fast failures can be a stale tunnel holding the local port; report it
+    # instead of retrying forever.
     check_local_port
   fi
-  say "Tunnel down (ssh exit ${rc}). Reconnecting in ${RETRY_DELAY}s (Ctrl-C to quit) ..."
-  sleep "$RETRY_DELAY"
+  failures=$((failures + 1))
+  delay=$RETRY_DELAY
+  i=1
+  while (( i < failures && delay < MAX_RETRY_DELAY )); do
+    delay=$((delay * 2))
+    i=$((i + 1))
+  done
+  (( delay > MAX_RETRY_DELAY )) && delay=$MAX_RETRY_DELAY
+  say "Could not establish the tunnel (ssh exit ${rc}, attempt ${failures})."
+  if [[ $failures -eq 1 ]]; then
+    say "  If you were asked to log in, the login may have failed or timed out."
+    say "  Retries slow down because servers may refuse new connections for a"
+    say "  few minutes after a failed login."
+    say "  To diagnose: check that 'ssh ${TARGET}' works on its own, or re-run"
+    say "  this command with -v after the port number."
+  fi
+  wait_before_retry "$delay"
 done

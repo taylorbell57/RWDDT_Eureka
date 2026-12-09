@@ -273,6 +273,11 @@ scp <user>@<remote-host>:<path-to-RWDDT_Eureka>/scripts/rwddt-tunnel . && chmod 
 and detects a stale tunnel that is still holding the local port (a common reason why a “reconnected” tunnel
 silently forwards nothing). Press Ctrl-C to stop it.
 
+If your login needs a password and/or 2FA, `rwddt-tunnel` asks for them when it starts and again each
+time it reconnects after a drop. If a login doesn't succeed, it waits longer between attempts (up to a minute) so it
+doesn't keep hitting the server or sending 2FA prompts; press Enter to retry immediately. If it never connects,
+check that a plain `ssh <user>@<remote-host>` works, then re-run with `-v` after the port number for details.
+
 You can also forward the port manually:
 
 ```bash
